@@ -15,8 +15,8 @@ jobs:
     name: 構文・shellcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       # 手元と同じ版の shellcheck を使う（版が違うと指摘内容が変わるため）
@@ -37,14 +37,14 @@ jobs:
     name: 単体テスト
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash tests/unit.sh
 
   dryrun:
     name: ドライランの通しテスト
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # インストール先の候補になるディスクを用意する（ドライランなので書き込まれない）
       - name: テスト用ディスク（loop デバイス）を用意
         run: |
@@ -60,7 +60,7 @@ jobs:
     name: ドライランの通しテスト（持ち歩き用）
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # 共有領域（exFAT）の設問まで通すため 64GB 以上にする（中身は空なので実容量は使わない）
       - name: テスト用ディスク（loop デバイス・128GB）を用意
         run: |
@@ -73,8 +73,8 @@ jobs:
     name: ログイン画面（SDDM テーマ）の描画
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: 描画に必要なライブラリと日本語フォント
@@ -87,7 +87,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python tests/sddm_render.py --out sddm-login.png
       # 描画結果の画像を Actions の画面からダウンロードできるようにする
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: sddm-login-screenshot
