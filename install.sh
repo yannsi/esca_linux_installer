@@ -1568,18 +1568,19 @@ _detect_gpu() {
   fi
 }
 
-# NVIDIA と同居している内蔵 GPU（ハイブリッド構成のノート PC など）を返す。
-# 戻り値: intel / amdgpu / 空（NVIDIA 以外の表示デバイスが無い）
+# 主に使う GPU と同居している、別メーカーの内蔵 GPU（ハイブリッド構成のノート PC など）を返す。
+# 戻り値: intel / amdgpu / 空（ほかの表示デバイスが無い）
 #
 # 【経緯】NVIDIA を見つけた時点で判定を終えていたため、Intel + NVIDIA のノートでは
 # 内蔵側のドライバ（vulkan-intel / intel-media-driver）が入らなかった。
 # こうした機種で画面を出しているのは内蔵 GPU のほうで、動画のハードウェア
 # デコードも内蔵側が担当するため、抜けると再生が CPU 処理になる。
-# 引数1: lspci の表示デバイス行
+# AMD + Intel の構成でも同じ抜けがあったため、AMD が主のときは Intel を探す。
+# 引数1: lspci の表示デバイス行 / 引数2: 主に使うドライバー（省略時は NVIDIA 系とみなす）
 _detect_igpu() {
   local others
   others=$(grep -vi 'NVIDIA' <<< "$1" || true)
-  if grep -qE 'Advanced Micro Devices|\b(AMD|ATI)\b|Radeon' <<< "$others"; then
+  if [[ "${2:-}" != "amdgpu" ]] && grep -qE 'Advanced Micro Devices|\b(AMD|ATI)\b|Radeon' <<< "$others"; then
     echo "amdgpu"
   elif grep -qiw 'Intel' <<< "$others"; then
     echo "intel"
@@ -1636,7 +1637,7 @@ step_system() {
   # ここで yes にしても、パーティションは一切守られない。
   # 実際に変わるのは次の3点だけ:
   #   1. RTC を localtime にする（Windows との時刻ずれ防止）
-  #   2. os-prober を導入する（GRUB のメニューに Windows を載せる）
+  #   2. GRUB を選んだときは os-prober を導入する（メニューに Windows を載せる）
   #   3. 自動パーティション併用時に最終確認を追加する
   # 利用者が「はい＝Windows が消えないように取り計らってくれる」と
   # 誤解すると、そのままディスク全体を消してしまう。
@@ -1661,7 +1662,7 @@ step_system() {
   echo ""
   echo "  y にすると次の3点が変わります:"
   echo "      ・ハードウェアクロックを Windows に合わせる（時刻がずれなくなる）"
-  echo "      ・起動メニューに Windows を表示する（os-prober を導入）"
+  echo "      ・起動メニューに Windows を表示する（別のディスクにある Windows は GRUB のときだけ）"
   echo "      ・ディスクを消す設定になっていないか、最後にもう一度確認する"
   echo ""
   echo "  Windows を使っていない場合や、このディスクの Windows を"
@@ -1670,7 +1671,7 @@ step_system() {
   if confirm "Windows を残して、起動時に選べるようにしますか？"; then
     CONFIG[dualboot_windows]="yes"
     print_ok "RTC モード: localtime（Windows と時刻を合わせる）"
-    print_ok "起動メニューに Windows を表示します（os-prober）"
+    print_ok "起動メニューに Windows を表示します（別のディスクにある場合は GRUB のみ）"
     print_warn "Windows を残すには「手動（fdisk）」でのパーティション作成が必須です。"
   else
     CONFIG[dualboot_windows]="no"
@@ -1704,8 +1705,8 @@ _choose_gpu() {
   recommended="${gpu_result%%|*}"
   # 修正メニューからやり直したときに前回の判定が残らないよう、毎回決め直す
   CONFIG[gpu_igpu]=""
-  if [[ "$recommended" == "nvidia" || "$recommended" == "nouveau" ]]; then
-    CONFIG[gpu_igpu]=$(_detect_igpu "$gpu_lines")
+  if [[ "$recommended" =~ ^(nvidia|nouveau|amdgpu)$ ]]; then
+    CONFIG[gpu_igpu]=$(_detect_igpu "$gpu_lines" "$recommended")
   fi
   detected_gpu="${gpu_result#*|}"
   if [[ "$recommended" == "nouveau" ]]; then
@@ -1916,6 +1917,11 @@ step_bootloader() {
 
   if [[ "$boot_mode" == "uefi" ]]; then
     print_ok "ファームウェア: UEFI 検出"
+    if [[ "${CONFIG[dualboot_windows]}" == "yes" ]]; then
+      print_warn "Windows も起動メニューから選びたい場合は GRUB がおすすめです。"
+      echo "      systemd-boot のメニューに出るのは、同じ EFI パーティションにある Windows だけです。"
+      echo ""
+    fi
 
     local bl
     bl=$(select_from_list "ブートローダーを選択:" \
@@ -2749,6 +2755,12 @@ _format_root() {
   esac
 }
 
+# btrfs のサブボリュームを作る。既にあればそのまま使う
+# （手動パーティションで、フォーマットせずに使う場合は先に作ってあることがある）。
+_make_subvol() {
+  [[ -d "$1" ]] || btrfs subvolume create "$1"
+}
+
 _mount_root() {
   local part="$1"
   local fs="${CONFIG[fs_type]:-ext4}"
@@ -2763,10 +2775,10 @@ _mount_root() {
       run_cmd "btrfs 一時マウント" mount -t btrfs "$part" /mnt
 
       # @, @home, @log, @cache サブボリュームを作成
-      run_cmd "btrfs サブボリューム @ 作成"    btrfs subvolume create /mnt/@
-      run_cmd "btrfs サブボリューム @home 作成" btrfs subvolume create /mnt/@home
-      run_cmd "btrfs サブボリューム @log 作成"  btrfs subvolume create /mnt/@log
-      run_cmd "btrfs サブボリューム @cache 作成" btrfs subvolume create /mnt/@cache
+      run_cmd "btrfs サブボリューム @ 作成"    _make_subvol /mnt/@
+      run_cmd "btrfs サブボリューム @home 作成" _make_subvol /mnt/@home
+      run_cmd "btrfs サブボリューム @log 作成"  _make_subvol /mnt/@log
+      run_cmd "btrfs サブボリューム @cache 作成" _make_subvol /mnt/@cache
 
       # 一時マウントを解除して正式にサブボリュームでマウント
       run_cmd "btrfs 一時アンマウント" umount /mnt
@@ -2868,6 +2880,23 @@ do_format_and_mount() {
 
       if confirm "Root パーティション ($root_p) を ${CONFIG[fs_type]:-ext4} でフォーマットしますか？（※既存データは消去されます）"; then
         _format_root "$root_p"
+      else
+        # 既存のファイルシステムをそのまま使う場合は、実際の種類に合わせる。
+        # （fs_type は既定の ext4 のままなので、btrfs / xfs だとマウントに失敗し、
+        #   btrfs では起動に必要な rootflags や mkinitcpio の設定も抜ける）
+        local existing_fs
+        existing_fs=$(blkid -s TYPE -o value "$root_p" 2>/dev/null || true)
+        case "$existing_fs" in
+          ext4|btrfs|xfs)
+            CONFIG[fs_type]="$existing_fs"
+            print_ok "既存のファイルシステムを使用: ${existing_fs}"
+            ;;
+          *)
+            print_err "${root_p} のファイルシステム（${existing_fs:-なし}）には対応していません。"
+            print_err "ext4 / btrfs / xfs のいずれかでフォーマットしてください。"
+            exit 1
+            ;;
+        esac
       fi
       _mount_root "$root_p"
       CONFIG[root_part]="$root_p"
@@ -2932,14 +2961,20 @@ do_format_and_mount() {
     fi
 
     # 「別ターミナルで自分でマウントした」場合は CONFIG が空のままなので、
-    # 実際のマウント状態から root / swap を逆引きしておく。
+    # 実際のマウント状態から root / swap / ファイルシステムを逆引きしておく。
+    # ファイルシステムは btrfs の rootflags や mkinitcpio の設定が参照する。
+    local mounted_fs
+    mounted_fs=$(findmnt -no FSTYPE /mnt 2>/dev/null | head -n1 || true)
+    case "$mounted_fs" in
+      ext4|btrfs|xfs) CONFIG[fs_type]="$mounted_fs" ;;
+    esac
     # これを埋めておかないと resume フックとカーネルの resume= がズレる。
     if [[ -z "${CONFIG[root_part]}" ]]; then
       CONFIG[root_part]=$(findmnt -no SOURCE /mnt 2>/dev/null | head -n1 | sed 's/\[.*\]$//')
       [[ -n "${CONFIG[root_part]}" ]] && print_ok "root パーティションを検出: ${CONFIG[root_part]}"
     fi
     if [[ -z "${CONFIG[swap_part]}" ]]; then
-      CONFIG[swap_part]=$(swapon --show=NAME --noheadings 2>/dev/null | head -n1)
+      CONFIG[swap_part]=$(_find_target_swap "$disk")
       [[ -n "${CONFIG[swap_part]}" ]] && print_ok "swap パーティションを検出: ${CONFIG[swap_part]}"
     fi
 
@@ -3462,8 +3497,8 @@ _collect_pacstrap_pkgs() {
       ;;
   esac
 
-  # ハイブリッド構成（NVIDIA + 内蔵 GPU）: 内蔵側のドライバも入れる（_detect_igpu 参照）
-  if [[ "${CONFIG[gpu_driver]}" == "nvidia" || "${CONFIG[gpu_driver]}" == "nouveau" ]]; then
+  # ハイブリッド構成（NVIDIA / AMD + 内蔵 GPU）: 内蔵側のドライバも入れる（_detect_igpu 参照）
+  if [[ "${CONFIG[gpu_driver]}" =~ ^(nvidia|nouveau|amdgpu)$ ]]; then
     case "${CONFIG[gpu_igpu]:-}" in
       intel)
         [[ "${CONFIG[gpu_driver]}" == "nvidia" ]] && _ps+=(mesa)
@@ -3588,9 +3623,81 @@ _write_share_mount() {
   mkdir -p "$SKEL_ROOT" && ln -sfn "$SHARE_MOUNTPOINT" "${SKEL_ROOT}/共有"
 }
 
+# ============================================
+# ホスト（インストーラーを動かしている側）の swap の扱い
+# ============================================
+# 【経緯】今使っている Arch から実行すると、ホストの swap も /proc/swaps に並ぶ。
+# genfstab はそこにある swap を全部 fstab に書くため、インストール先にホストの
+# swap（zram を含む）が混ざり、そのディスクが無い PC では起動時に長く待たされる。
+# 手動パーティションの swap の自動検出も、ホストの swap を拾うことがあった。
+# main の最初で控えておき、fstab と検出の両方から除く。
+# 中身は 1 行に「名前 UUID」（UUID が無ければ名前だけ）。
+HOST_SWAPS=""
+_remember_host_swaps() {
+  HOST_SWAPS=$(swapon --show=NAME,UUID --noheadings --raw 2>/dev/null || true)
+}
+
+# インストール先の swap として使うものを 1 つ返す（無ければ空）。
+# 起動前から有効だった swap は、インストール先のディスクにあるものだけを対象にする。
+# 引数1: インストール先のディスク
+_find_target_swap() {
+  local disk="$1" name on_disk
+  # LVM などは swapon では /dev/dm-0、lsblk の NAME では /dev/mapper/… になるため KNAME も見る
+  on_disk=$(lsblk -lnpo NAME,KNAME "$disk" 2>/dev/null | tr -s ' ' '\n' || true)
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    if grep -qxF -- "$name" <<< "$on_disk" \
+       || ! awk '{print $1}' <<< "$HOST_SWAPS" | grep -xF -- "$name" > /dev/null; then
+      echo "$name"
+      return 0
+    fi
+  done < <(swapon --show=NAME --noheadings --raw 2>/dev/null || true)
+  return 0
+}
+
+# 標準入力の fstab から、ホストの swap の行（と直前のコメント行）を除いて出力する。
+# 引数1: インストール先の swap（ホストの一覧にあっても残す。無ければ空）
+_drop_host_swaps() {
+  local keep="$1" name uuid drop=""
+  while read -r name uuid; do
+    [[ -n "$name" && "$name" != "$keep" ]] || continue
+    drop+="${name}"$'\n'
+    if [[ -n "$uuid" ]]; then drop+="UUID=${uuid}"$'\n'; fi
+  done <<< "$HOST_SWAPS"
+  DROP="$drop" awk '
+    BEGIN { n = split(ENVIRON["DROP"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") drop[a[i]] = 1 }
+    function flush() { if (held) print comment; held = 0 }
+    /^#/ { flush(); comment = $0; held = 1; next }
+    $3 == "swap" && ($1 in drop) { held = 0; next }
+    { flush(); print }
+    END { flush() }
+  '
+}
+
+# btrfs のルートで、カーネルに渡す rootflags を返す（btrfs 以外は空）。
+# 【重要】@ と決め打ちしないこと。手動パーティションでは利用者が別の名前の
+# サブボリュームや、サブボリュームなしでマウントしていることがあり、
+# 実際と違うものを渡すとルートが見つからず起動できない。
+_btrfs_rootflags() {
+  [[ "${CONFIG[fs_type]:-ext4}" == "btrfs" ]] || return 0
+  local sub=""
+  if [[ "${CONFIG[dry_run]}" != "yes" ]]; then
+    sub=$(findmnt -no FSROOT /mnt 2>/dev/null | head -n1 || true)
+  fi
+  sub="${sub:-/@}"
+  [[ "$sub" == "/" ]] || sub="${sub#/}"
+  echo " rootflags=subvol=${sub}"
+}
+
 do_fstab() {
   print_step "fstab 生成"
   run_cmd "fstab 生成" bash -c "genfstab -U /mnt > /mnt/etc/fstab"
+  # ホストの swap を除く（理由は HOST_SWAPS の説明を参照）
+  if [[ "${CONFIG[dry_run]}" != "yes" && -n "$HOST_SWAPS" ]]; then
+    local fstab_body
+    fstab_body=$(_drop_host_swaps "${CONFIG[swap_part]}" < /mnt/etc/fstab)
+    printf '%s\n' "$fstab_body" > /mnt/etc/fstab
+  fi
   # ESP(vfat) を root 専用にする。genfstab はマウント時の fmask/dmask=0022 を
   # そのまま書くため、systemd-boot の random-seed が全ユーザーから読めてしまい、
   # 起動のたびに bootctl が「world accessible」の警告を出す。
@@ -4364,8 +4471,8 @@ do_bootloader() {
   # これが無いと initramfs がトップレベルボリューム（@ や @home が並ぶ階層）を
   # ルートとしてマウントし、init が見つからず起動に失敗する。
   # （GRUB は grub-mkconfig が自動で付与するため systemd-boot のみ明示する）
-  local sb_rootflags=""
-  [[ "${CONFIG[fs_type]:-ext4}" == "btrfs" ]] && sb_rootflags=" rootflags=subvol=@"
+  local sb_rootflags
+  sb_rootflags=$(_btrfs_rootflags)
 
   if [[ "${CONFIG[bootloader]}" == "systemd-boot" ]]; then
     # bootctl インストール
@@ -4451,6 +4558,13 @@ linux   /vmlinuz-linux
 ${ucode_line}initrd  /initramfs-linux-fallback.img
 options root=PARTUUID=${root_partuuid}${sb_rootflags} rw${extra_options}
 EOF"
+    fi
+
+    # 【重要】systemd-boot が自動でメニューに出すのは、同じ EFI パーティションにある
+    # Windows だけ。別のディスクや別の EFI パーティションの Windows は出ないので知らせる。
+    if [[ "${CONFIG[dualboot_windows]}" == "yes" && "${CONFIG[dry_run]}" != "yes" \
+          && ! -f /mnt/boot/EFI/Microsoft/Boot/bootmgfw.efi ]]; then
+      print_warn "Windows は systemd-boot のメニューに出ません。起動直後に F12 などで PC の起動メニューを開いて選んでください。"
     fi
 
     # pacman フック（カーネル更新時に自動更新）
@@ -8450,6 +8564,9 @@ main() {
     }
     echo -e "${GREEN}${ICON_OK} 必要パッケージをインストールしました。${RESET}"
   fi
+
+  # ホストの swap を控える（まだ何も swapon していない、この時点で行うこと）
+  _remember_host_swaps
 
   # ブートモードを早期検出（step_partition_scheme で参照するため）
   CONFIG[boot_mode]=$(detect_boot_mode)
