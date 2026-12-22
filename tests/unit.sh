@@ -44,6 +44,11 @@ amd_igpu='05:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc.
 eq "Intel + NVIDIA の内蔵側は intel"         "$(_detect_igpu "$intel"$'\n'"$rtx")" "intel"
 eq "AMD 内蔵 + NVIDIA の内蔵側は amdgpu"     "$(_detect_igpu "$amd_igpu"$'\n'"$rtx")" "amdgpu"
 eq "NVIDIA 単独なら内蔵側は空"               "$(_detect_igpu "$rtx")" ""
+eq "AMD + Intel の内蔵側は intel"            "$(_detect_igpu "$intel"$'\n'"$amd" amdgpu)" "intel"
+eq "AMD 単独なら内蔵側は空"                  "$(_detect_igpu "$amd" amdgpu)" ""
+_hl=$(CONFIG[gpu_driver]=amdgpu; CONFIG[gpu_igpu]=intel; _l=(); _collect_pacstrap_pkgs _l quiet; echo " ${_l[*]} ")
+if [[ "$_hl" == *" vulkan-radeon "* && "$_hl" == *" vulkan-intel "* && "$_hl" == *" intel-media-driver "* ]]; then
+  ok "AMD + Intel では両方のドライバーが入る"; else ng "AMD + Intel では両方のドライバーが入る" "$_hl"; fi
 
 # --------------------------------------------
 section "パーティション名 (part_suffix)"
@@ -257,6 +262,44 @@ section "画面の文言"
 # （以前は「『はい』にすると…」と表示していて、何を入力すればよいか迷う形だった）
 _yn=$(grep -nE '「(はい|いいえ)」' "${ROOT_DIR}/install.sh" | grep -vE '^[0-9]+:[[:space:]]*#' || true)
 if [[ -z "$_yn" ]]; then ok "案内は y / n で書く（「はい」「いいえ」と書かない）"; else ng "案内は y / n で書く（「はい」「いいえ」と書かない）" "$_yn"; fi
+
+# --------------------------------------------
+section "ホストの swap を混ぜない (_drop_host_swaps / _find_target_swap)"
+_fstab='# /dev/sdb2
+UUID=root-uuid  /  ext4  rw  0 1
+
+# /dev/nvme0n1p3
+UUID=host-uuid  none  swap  defaults,pri=-2  0 0
+
+/dev/zram0  none  swap  defaults,pri=100  0 0
+
+/swapfile  none  swap  defaults,pri=-3  0 0
+
+# /dev/sdb3
+UUID=new-uuid  none  swap  defaults,pri=-4  0 0'
+HOST_SWAPS=$'/dev/nvme0n1p3 host-uuid\n/dev/zram0\n/swapfile'
+_out=$(_drop_host_swaps /dev/sdb3 <<< "$_fstab")
+eq "残る swap はインストール先のものだけ" "$(awk '$3 == "swap" {print $1}' <<< "$_out")" "UUID=new-uuid"
+eq "消した行のコメントは残らず、ほかのコメントは残る" "$(grep '^#' <<< "$_out" | tr '\n' ' ')" "# /dev/sdb2 # /dev/sdb3 "
+eq "root の行はそのまま" "$(grep -c '^UUID=root-uuid  /  ext4  rw  0 1$' <<< "$_out")" "1"
+HOST_SWAPS=$'/dev/sdb3 new-uuid'
+eq "インストール先の swap は、起動前から有効でも残す" "$(_drop_host_swaps /dev/sdb3 <<< "$_fstab" | grep -c new-uuid)" "1"
+HOST_SWAPS=""
+eq "ホストに swap が無ければ何も変えない" "$(_drop_host_swaps "" <<< "$_fstab")" "$_fstab"
+_find() ( lsblk() { printf '/dev/sdb\n/dev/sdb2\n/dev/sdb3\n'; }
+          HOST_SWAPS="$1"; shift; _names=("$@"); swapon() { printf '%s\n' "${_names[@]}"; }; _find_target_swap /dev/sdb )
+eq "ホストの swap は検出しない"             "$(_find '/dev/zram0' /dev/zram0)" ""
+eq "ホストの swap を飛ばして選ぶ"           "$(_find '/dev/zram0' /dev/zram0 /dev/sdb3)" "/dev/sdb3"
+eq "インストール先のディスクなら起動前からでも選ぶ" "$(_find '/dev/sdb3 new-uuid' /dev/sdb3)" "/dev/sdb3"
+eq "後から有効にした別ディスクの swap も選ぶ" "$(_find '' /dev/sdc1)" "/dev/sdc1"
+
+# --------------------------------------------
+section "btrfs の起動パラメータ (_btrfs_rootflags)"
+_rf() ( CONFIG[fs_type]="$1"; CONFIG[dry_run]=no; _root="$2"; findmnt() { echo "$_root"; }; _btrfs_rootflags )
+eq "@ でマウント（自動の構成）"       "$(_rf btrfs /@)" " rootflags=subvol=@"
+eq "別名のサブボリュームに合わせる"   "$(_rf btrfs /root)" " rootflags=subvol=root"
+eq "サブボリュームなし"               "$(_rf btrfs /)" " rootflags=subvol=/"
+eq "ext4 では付けない"                "$(_rf ext4 /)" ""
 
 # --------------------------------------------
 section "その他"
