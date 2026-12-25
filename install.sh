@@ -4,6 +4,9 @@
 # ============================================
 
 set -euo pipefail
+# 【重要】pipefail では「コマンド | grep -q」を判定に使わないこと。grep -q は見つけるとすぐ終わるので、
+# 前のコマンドが書き込みに失敗して（SIGPIPE）、見つかったのに「無い」になることがある。
+# 「grep -q 文字 < <(コマンド)」か「grep -q 文字 <<< "$変数"」と書く。
 # -E (errtrace): ERR トラップを関数・サブシェルにも継承させる。
 # これが無いと関数内で失敗したときにトラップが呼ばれず、原因不明のまま終了する。
 set -E
@@ -398,7 +401,7 @@ _fetch_cached() {
     # 元々防ぎたいのは中断されたダウンロードの再利用なので、
     # 終端マーカーを持つ形式では末尾も必ず確認する。
     if [[ -n "$trailer" ]]; then
-      tail -c 16 "$1" 2>/dev/null | grep -qF -- "$trailer" || return 1
+      grep -qF -- "$trailer" < <(tail -c 16 "$1" 2>/dev/null) || return 1
     fi
     return 0
   }
@@ -1157,8 +1160,7 @@ _is_reserved_username() {
   # 【重要】UID/GID 1000 未満（システム用）だけを見ること。ホストPCから実行した
   # 場合、/etc/passwd には利用者自身もいるため、全件を見ると
   # 「今と同じユーザー名で作り直す」ことができなくなる。
-  awk -F: '$3 < 1000 {print $1}' /etc/passwd /etc/group 2>/dev/null \
-    | grep -qxF -- "$name" && return 0
+  grep -qxF -- "$name" < <(awk -F: '$3 < 1000 {print $1}' /etc/passwd /etc/group 2>/dev/null) && return 0
   return 1
 }
 
@@ -1808,7 +1810,7 @@ step_users() {
         continue
       fi
       # 重複チェック
-      if [[ -n "${CONFIG[users]}" ]] && echo "${CONFIG[users]}" | grep -q "^${uname}|"; then
+      if [[ -n "${CONFIG[users]}" ]] && grep -q "^${uname}|" <<< "${CONFIG[users]}"; then
         print_err "そのユーザー名はすでに追加されています。"
         continue
       fi
@@ -3095,7 +3097,7 @@ step_check_network() {
   # 最大10秒待って同期を確認
   local i
   for i in {1..10}; do
-    if timedatectl status 2>/dev/null | grep -q "synchronized: yes"; then
+    if grep -q "synchronized: yes" < <(timedatectl status 2>/dev/null); then
       echo -e "\r  ${GREEN}${ICON_OK}${RESET} NTP 時刻同期完了: $(date '+%Y-%m-%d %H:%M:%S %Z')${CLR}"
       return
     fi
@@ -4195,7 +4197,7 @@ EOF
   run_cmd "fish スケルディレクトリ作成" mkdir -p ${SKEL_ROOT}/.config/fish
 
   # bash が選ばれている場合のみ .bash_profile に追記
-  if echo "${CONFIG[users]}" | grep -q '|bash|'; then
+  if grep -q '|bash|' <<< "${CONFIG[users]}"; then
     run_cmd "bash xdg-user-dirs-update 設定" bash -c "cat >> ${SKEL_ROOT}/.bash_profile << 'EOF'
 
 # 初回ログイン時にユーザーディレクトリを自動作成
@@ -4206,7 +4208,7 @@ EOF"
   fi
 
   # zsh が選ばれている場合のみ .zprofile に追記
-  if echo "${CONFIG[users]}" | grep -q '|zsh|'; then
+  if grep -q '|zsh|' <<< "${CONFIG[users]}"; then
     run_cmd "zsh xdg-user-dirs-update 設定" bash -c "cat >> ${SKEL_ROOT}/.zprofile << 'EOF'
 
 # 初回ログイン時にユーザーディレクトリを自動作成
@@ -4217,7 +4219,7 @@ EOF"
   fi
 
   # fish が選ばれている場合のみ config.fish に追記
-  if echo "${CONFIG[users]}" | grep -q '|fish|'; then
+  if grep -q '|fish|' <<< "${CONFIG[users]}"; then
     run_cmd "fish xdg-user-dirs-update 設定" bash -c "cat >> ${SKEL_ROOT}/.config/fish/config.fish << 'EOF'
 
 # 初回ログイン時にユーザーディレクトリを自動作成
@@ -4242,7 +4244,7 @@ EOF"
   # 本文の $(starship init ...) はインストール先のシェルが実行時に評価する式であり、
   # ここで展開されてはいけない。run_cmd + bash -c "..." で包むと二重クォートの
   # エスケープが絡んで壊れやすいため、他の設定生成と同じく直接 heredoc で書き出す。
-  if echo "${CONFIG[users]}" | grep -q '|bash|'; then
+  if grep -q '|bash|' <<< "${CONFIG[users]}"; then
     cat >> ${SKEL_ROOT}/.bashrc << 'EOF'
 
 # starship プロンプト（設定: ~/.config/starship.toml）
@@ -4252,7 +4254,7 @@ fi
 EOF
     print_ok "bash: starship プロンプトを設定しました"
   fi
-  if echo "${CONFIG[users]}" | grep -q '|zsh|'; then
+  if grep -q '|zsh|' <<< "${CONFIG[users]}"; then
     cat >> ${SKEL_ROOT}/.zshrc << 'EOF'
 
 # starship プロンプト（設定: ~/.config/starship.toml）
@@ -4262,7 +4264,7 @@ fi
 EOF
     print_ok "zsh: starship プロンプトを設定しました"
   fi
-  if echo "${CONFIG[users]}" | grep -q '|fish|'; then
+  if grep -q '|fish|' <<< "${CONFIG[users]}"; then
     cat >> ${SKEL_ROOT}/.config/fish/config.fish << 'EOF'
 
 # starship プロンプト（設定: ~/.config/starship.toml）
@@ -4702,7 +4704,7 @@ _makepkg_git_install() {
       rmdir "$bd" 2>/dev/null || true
     ' _ "$dir" "$giturl" "$allow" || rc=$?
   if [[ "$rc" -ne 0 ]] \
-     && tail -n +"$(( log_before + 1 ))" "${CONFIG[log_file]}" 2>/dev/null | grep -q '【安全確認】'; then
+     && grep -q '【安全確認】' < <(tail -n +"$(( log_before + 1 ))" "${CONFIG[log_file]}" 2>/dev/null); then
     print_warn "${label}: 安全確認に引っかかったためビルドしませんでした（詳細はログの「安全確認」）"
   fi
   return "$rc"
@@ -5558,9 +5560,9 @@ write_waybar_config() {
       # 壁紙が変わらないまま無言で終わる。ただし swaybg と hyprpaper は
       # 起動方法も切り替え方法も違い、単純な文字列置換では対応できない。
       # 変換はせず、検出して知らせるだけにする（スクリプト側での対応を促す）。
-      if find "$dest_dir" -type f -name '*.sh' -print0 \
+      if grep -q . < <(find "$dest_dir" -type f -name '*.sh' -print0 \
            | xargs -0 -r grep -l -- 'swaybg' \
-           | xargs -r grep -L -- 'hyprpaper' | grep -q .; then
+           | xargs -r grep -L -- 'hyprpaper'); then
         print_warn "Waybar: swaybg 前提のスクリプトがあります。Hyprland では hyprpaper を使うため壁紙が変わりません。hyprpaper にも対応したスクリプトへの差し替えを推奨します。"
       fi
     fi
