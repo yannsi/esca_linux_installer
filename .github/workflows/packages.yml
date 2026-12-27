@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: パッケージ情報の取得
         run: pacman -Sy --noconfirm
       - name: 存在確認
