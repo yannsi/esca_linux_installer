@@ -116,6 +116,11 @@ eq "持ち歩き用は autodetect を外す（従来型）" "$(apply "$udev_hook
 eq "持ち歩き用でなければ autodetect は残す（ドロップインを作らない）" "$(_initramfs_dropin_body ext4 intel '' no)" ""
 
 # --------------------------------------------
+section "起動メニューの待ち時間 (_boot_menu_timeout)"
+eq "Windows と共存しないなら 1 秒" "$(CONFIG[dualboot_windows]=no; _boot_menu_timeout)" "1"
+eq "Windows と共存するなら 5 秒"   "$(CONFIG[dualboot_windows]=yes; _boot_menu_timeout)" "5"
+
+# --------------------------------------------
 section "持ち歩き用 (portable)"
 _has() { [[ " $1 " == *" $2 "* ]]; }
 eq "共有領域: 120GB の SSD（約111GiB）は 25GB をすすめる"  "$(_share_size_suggest 111)" "25|78"

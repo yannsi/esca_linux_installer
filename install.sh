@@ -4408,6 +4408,20 @@ ${uname}||${usudo}|${ushell}|${ugroups}"
     print_warn "一般ユーザーが作成されていません。root アカウントのみになります。"
   fi
 }
+
+# 起動メニューの待ち時間（秒）を出力する。systemd-boot と GRUB の両方で使う。
+# Windows と使い分けないなら、毎回の起動を待たせるだけなので 1 秒にする
+# （その間に矢印キーを押せばメニューで止まる）。
+# 【重要】0 にしないこと。メニューが出なくなり、fallback などを選びにくくなる。
+# Windows と共存するときは、選ぶ時間が要るので 5 秒のままにする。
+_boot_menu_timeout() {
+  if [[ "${CONFIG[dualboot_windows]:-no}" == "yes" ]]; then
+    echo 5
+  else
+    echo 1
+  fi
+}
+
 do_bootloader() {
   print_step "ブートローダーのインストール"
 
@@ -4476,6 +4490,9 @@ do_bootloader() {
   local sb_rootflags
   sb_rootflags=$(_btrfs_rootflags)
 
+  local menu_timeout
+  menu_timeout=$(_boot_menu_timeout)
+
   if [[ "${CONFIG[bootloader]}" == "systemd-boot" ]]; then
     # bootctl インストール
     if [[ "${CONFIG[portable]:-no}" == "yes" ]]; then
@@ -4499,7 +4516,7 @@ do_bootloader() {
     # ローダー設定
     run_cmd "loader.conf 作成" bash -c "cat > /mnt/boot/loader/loader.conf << EOF
 default  esca.conf
-timeout  5
+timeout  ${menu_timeout}
 console-mode max
 editor   no
 EOF"
@@ -4617,6 +4634,15 @@ EOF"
         sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR=\"${OS_NAME}\"/' /mnt/etc/default/grub
         grep -q '^GRUB_DISTRIBUTOR=' /mnt/etc/default/grub \
           || echo 'GRUB_DISTRIBUTOR=\"${OS_NAME}\"' >> /mnt/etc/default/grub
+      fi
+    "
+
+    # GRUB メニューの待ち時間（既定は 5 秒）
+    run_cmd "GRUB メニューの待ち時間を ${menu_timeout} 秒に設定" bash -c "
+      if [[ -f /mnt/etc/default/grub ]]; then
+        sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=${menu_timeout}/' /mnt/etc/default/grub
+        grep -q '^GRUB_TIMEOUT=' /mnt/etc/default/grub \
+          || echo 'GRUB_TIMEOUT=${menu_timeout}' >> /mnt/etc/default/grub
       fi
     "
 
